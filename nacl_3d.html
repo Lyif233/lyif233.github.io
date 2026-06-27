@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NaCl晶胞三维接线模型</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { overflow: hidden; background: #1a1a2e; font-family: 'Segoe UI', sans-serif; }
+        #canvas-container { width: 100vw; height: 100vh; }
+        
+        /* 图例面板 */
+        #legend {
+            position: fixed; top: 20px; right: 20px;
+            background: rgba(15, 15, 30, 0.92); border: 1px solid #333;
+            border-radius: 12px; padding: 16px 18px; color: #ccc;
+            font-size: 13px; z-index: 10; backdrop-filter: blur(10px);
+            min-width: 200px;
+        }
+        #legend h3 { margin: 0 0 10px 0; font-size: 15px; color: #fff; text-align: center; border-bottom: 1px solid #333; padding-bottom: 8px; }
+        .legend-row { display: flex; align-items: center; margin: 5px 0; gap: 8px; }
+        .legend-dot { width: 14px; height: 14px; border-radius: 50%; flex-shrink: 0; border: 2px solid rgba(255,255,255,0.3); }
+        .legend-vip { box-shadow: 0 0 8px 2px; }
+        .legend-separator { border-top: 1px dashed #444; margin: 6px 0; }
+        
+        /* 控制栏 */
+        #controls {
+            position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+            display: flex; gap: 12px; z-index: 10;
+        }
+        #controls button {
+            background: rgba(20, 20, 40, 0.85); color: #ccc; border: 1px solid #444;
+            padding: 8px 16px; border-radius: 20px; cursor: pointer; font-size: 13px;
+            transition: all 0.2s; backdrop-filter: blur(8px);
+        }
+        #controls button:hover { background: rgba(40, 40, 70, 0.9); color: #fff; border-color: #666; }
+        #controls button.active { background: rgba(34, 197, 94, 0.25); border-color: #4ade80; color: #4ade80; }
+        
+        /* 提示 */
+        #hint {
+            position: fixed; bottom: 90px; left: 50%; transform: translateX(-50%);
+            color: #555; font-size: 12px; z-index: 10; pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+    <div id="canvas-container"></div>
+    
+    <div id="legend">
+        <h3>📐 分组图例</h3>
+        <div class="legend-separator"></div>
+        <div style="color:#aaa;font-size:11px;margin-bottom:4px;">⚫ 灰球组 (Na⁺)</div>
+        <div class="legend-row"><span class="legend-dot" style="background:#b0bec5;"></span> G1 边角灰球 ×8</div>
+        <div class="legend-row"><span class="legend-dot" style="background:#90a4ae;"></span> G2 侧底灰球 ×5</div>
+        <div class="legend-row"><span class="legend-dot legend-vip" style="background:#607d8b;box-shadow:0 0 8px #90caf9;"></span> G3 顶部灰球 VIP ×1</div>
+        <div class="legend-separator"></div>
+        <div style="color:#aaa;font-size:11px;margin-bottom:4px;">🟢 绿球组 (Cl⁻)</div>
+        <div class="legend-row"><span class="legend-dot" style="background:#a5d6a7;"></span> G4 普通绿球 ×8</div>
+        <div class="legend-row"><span class="legend-dot" style="background:#66bb6a;"></span> G5 顶部绿球 ×4</div>
+        <div class="legend-row"><span class="legend-dot legend-vip" style="background:#43a047;box-shadow:0 0 8px #69f0ae;"></span> G6 中心绿球 VIP ×1</div>
+    </div>
+
+    <div id="controls">
+        <button id="btn-wires" class="active" title="显示/隐藏组内连线">🔗 组内连线</button>
+        <button id="btn-cage" class="active" title="显示/隐藏晶胞框架">📦 晶胞框架</button>
+        <button id="btn-labels" class="active" title="显示/隐藏标签">🏷️ 标签</button>
+        <button id="btn-rotate" title="自动旋转">🔄 自动旋转</button>
+        <button id="btn-reset" title="重置视角">🏠 重置</button>
+    </div>
+    <div id="hint">🖱️ 左键旋转 | 滚轮缩放 | 右键平移</div>
+
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+            "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+        }
+    }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+        // ==================== 场景初始化 ====================
+        const container = document.getElementById('canvas-container');
+        const scene = new THREE.Scene();
+
+        // 渐变背景
+        const bgColor = new THREE.Color(0x1a1a2e);
+        scene.background = bgColor;
+        scene.fog = new THREE.Fog(0x1a1a2e, 8, 30);
+
+        const camera = new THREE.PerspectiveCamera(45, container.clientWidth / container.clientHeight, 0.5, 50);
+        camera.position.set(6, 4.5, 8);
+        camera.lookAt(0, 0, 0);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(container.clientWidth, container.clientHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.2;
+        container.appendChild(renderer.domElement);
+
+        // OrbitControls
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.target.set(0, 0, 0);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.08;
+        controls.minDistance = 3;
+        controls.maxDistance = 20;
+        controls.maxPolarAngle = Math.PI * 0.8;
+        controls.update();
+
+        // ==================== 光照 ====================
+        const ambientLight = new THREE.AmbientLight(0x404060, 1.5);
+        scene.add(ambientLight);
+
+        const keyLight = new THREE.DirectionalLight(0xffffff, 4);
+        keyLight.position.set(8, 12, 6);
+        keyLight.castShadow = true;
+        keyLight.shadow.mapSize.width = 1024;
+        keyLight.shadow.mapSize.height = 1024;
+        keyLight.shadow.camera.near = 0.5;
+        keyLight.shadow.camera.far = 50;
+        keyLight.shadow.camera.left = -10;
+        keyLight.shadow.camera.right = 10;
+        keyLight.shadow.camera.top = 10;
+        keyLight.shadow.camera.bottom = -10;
+        keyLight.shadow.bias = -0.0001;
+        scene.add(keyLight);
+
+        const fillLight = new THREE.DirectionalLight(0x8899cc, 2);
+        fillLight.position.set(-4, 2, -4);
+        scene.add(fillLight);
+
+        const rimLight = new THREE.DirectionalLight(0xffffff, 1.5);
+        rimLight.position.set(0, -1, 4);
+        scene.add(rimLight);
+
+        // ==================== 地面 ====================
+        const groundGeo = new THREE.PlaneGeometry(30, 30);
+        const groundMat = new THREE.MeshStandardMaterial({
+            color: 0x222233,
+            roughness: 0.9,
+            metalness: 0.1,
+        });
+        const ground = new THREE.Mesh(groundGeo, groundMat);
+        ground.rotation.x = -Math.PI / 2;
+        ground.position.y = -5;
+        ground.receiveShadow = true;
+        scene.add(ground);
+
+        // ==================== 数据定义 ====================
+        // 0-based坐标 (x,y,z)，world = (x-1)*2, (z-1)*2, (y-1)*2  注：Y轴朝上
+        const ballData = [
+            // z=2 顶层 (y=2 in data → worldY=+2)
+            { x: 0, y: 2, z: 0, group: 1, type: 'na' },
+            { x: 0, y: 2, z: 1, group: 5, type: 'cl' },
+            { x: 0, y: 2, z: 2, group: 1, type: 'na' },
+            { x: 1, y: 2, z: 0, group: 5, type: 'cl' },
+            { x: 1, y: 2, z: 1, group: 3, type: 'na' },
+            { x: 1, y: 2, z: 2, group: 5, type: 'cl' },
+            { x: 2, y: 2, z: 0, group: 1, type: 'na' },
+            { x: 2, y: 2, z: 1, group: 5, type: 'cl' },
+            { x: 2, y: 2, z: 2, group: 1, type: 'na' },
+            // z=1 中层 (y=1 in data → worldY=0)
+            { x: 0, y: 1, z: 0, group: 4, type: 'cl' },
+            { x: 0, y: 1, z: 1, group: 2, type: 'na' },
+            { x: 0, y: 1, z: 2, group: 4, type: 'cl' },
+            { x: 1, y: 1, z: 0, group: 2, type: 'na' },
+            { x: 1, y: 1, z: 1, group: 6, type: 'cl' },
+            { x: 1, y: 1, z: 2, group: 2, type: 'na' },
+            { x: 2, y: 1, z: 0, group: 4, type: 'cl' },
+            { x: 2, y: 1, z: 1, group: 2, type: 'na' },
+            { x: 2, y: 1, z: 2, group: 4, type: 'cl' },
+            // z=0 底层 (y=0 in data → worldY=-2)
+            { x: 0, y: 0, z: 0, group: 1, type: 'na' },
+            { x: 0, y: 0, z: 1, group: 4, type: 'cl' },
+            { x: 0, y: 0, z: 2, group: 1, type: 'na' },
+            { x: 1, y: 0, z: 0, group: 4, type: 'cl' },
+            { x: 1, y: 0, z: 1, group: 2, type: 'na' },
+            { x: 1, y: 0, z: 2, group: 4, type: 'cl' },
+            { x: 2, y: 0, z: 0, group: 1, type: 'na' },
+            { x: 2, y: 0, z: 1, group: 4, type: 'cl' },
+            { x: 2, y: 0, z: 2, group: 1, type: 'na' },
+        ];
+
+        // 分组颜色映射
+        const groupColors = {
+            1: { hex: '#b0bec5', emissive: '#111111', isVIP: false, label: 'G1' },
+            2: { hex: '#90a4ae', emissive: '#111111', isVIP: false, label: 'G2' },
+            3: { hex: '#607d8b', emissive: '#1a237e', isVIP: true,  label: 'G3' },
+            4: { hex: '#a5d6a7', emissive: '#0a330a', isVIP: false, label: 'G4' },
+            5: { hex: '#66bb6a', emissive: '#0a330a', isVIP: false, label: 'G5' },
+            6: { hex: '#43a047', emissive: '#0a4a0a', isVIP: true,  label: 'G6' },
+        };
+
+        // 辅助函数：数据坐标转世界坐标
+        function toWorld(d) {
+            return new THREE.Vector3((d.x - 1) * 2, (d.y - 1) * 2, (d.z - 1) * 2);
+        }
+
+        // ==================== 创建球体 ====================
+        const sphereRadius = 0.38;
+        const sphereGeo = new THREE.SphereGeometry(sphereRadius, 48, 48);
+        const ballsGroup = new THREE.Group();
+        const allBallMeshes = [];
+        const ballsByGroup = { 1: [], 2: [], 3: [], 4: [], 5: [], 6: [] };
+
+        ballData.forEach((d, index) => {
+            const gc = groupColors[d.group];
+            const color = new THREE.Color(gc.hex);
+            const mat = new THREE.MeshStandardMaterial({
+                color: color,
+                roughness: 0.35,
+                metalness: 0.15,
+            });
+            const sphere = new THREE.Mesh(sphereGeo, mat);
+            const pos = toWorld(d);
+            sphere.position.copy(pos);
+            sphere.castShadow = true;
+            sphere.receiveShadow = true;
+            sphere.userData = { group: d.group, type: d.type, index, worldPos: pos, isVIP: gc.isVIP, dx: d.x, dy: d.y, dz: d.z };
+            ballsGroup.add(sphere);
+            allBallMeshes.push(sphere);
+            ballsByGroup[d.group].push(sphere);
+
+            // VIP球加发光环
+            if (gc.isVIP) {
+                const ringGeo = new THREE.TorusGeometry(sphereRadius + 0.12, 0.06, 16, 48);
+                const ringMat = new THREE.MeshStandardMaterial({
+                    color: d.group === 3 ? 0x90caf9 : 0x69f0ae,
+                    emissive: d.group === 3 ? 0x448aff : 0x00e676,
+                    emissiveIntensity: 1.5,
+                    roughness: 0.2,
+                    metalness: 0.5,
+                });
+                const ring = new THREE.Mesh(ringGeo, ringMat);
+                ring.position.copy(pos);
+                ring.userData = { isRing: true, parentGroup: d.group };
+                ballsGroup.add(ring);
+            }
+        });
+        scene.add(ballsGroup);
+
+        // ==================== 标签精灵 ====================
+        const labelsGroup = new THREE.Group();
+        function createLabelSprite(text, group) {
+            const canvas = document.createElement('canvas');
+            canvas.width = 128;
+            canvas.height = 64;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = groupColors[group].isVIP ? '#ffffff' : '#dddddd';
+            ctx.font = 'bold 36px "Segoe UI", sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(text, 64, 32);
+
+            const texture = new THREE.CanvasTexture(canvas);
+            texture.minFilter = THREE.LinearFilter;
+            const spriteMat = new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false, depthWrite: false });
+            const sprite = new THREE.Sprite(spriteMat);
+            sprite.scale.set(0.9, 0.45, 1);
+            return sprite;
+        }
+
+        ballData.forEach(d => {
+            const sprite = createLabelSprite(groupColors[d.group].label, d.group);
+            const pos = toWorld(d);
+            sprite.position.copy(pos).add(new THREE.Vector3(0, sphereRadius + 0.55, 0));
+            sprite.userData = { group: d.group };
+            labelsGroup.add(sprite);
+        });
+        scene.add(labelsGroup);
+
+        // ==================== 组内连线 ====================
+        const wiresGroup = new THREE.Group();
+        const wireMaterialCache = {};
+
+        function getWireMaterial(group) {
+            if (!wireMaterialCache[group]) {
+                const gc = groupColors[group];
+                wireMaterialCache[group] = new THREE.MeshStandardMaterial({
+                    color: new THREE.Color(gc.hex),
+                    emissive: new THREE.Color(gc.hex),
+                    emissiveIntensity: 0.4,
+                    roughness: 0.3,
+                    metalness: 0.6,
+                });
+            }
+            return wireMaterialCache[group];
+        }
+
+        const coneGeo = new THREE.ConeGeometry(0.1, 0.28, 8, 8);
+        function createWireBetween(p1, p2, group) {
+            const dir = new THREE.Vector3().subVectors(p2, p1);
+            const len = dir.length();
+            const dirN = dir.clone().normalize();
+            const mid = new THREE.Vector3().addVectors(p1, p2).multiplyScalar(0.5);
+
+            const wireGroup = new THREE.Group();
+
+            // 圆柱连线
+            const cylGeo = new THREE.CylinderGeometry(0.04, 0.04, len, 8);
+            const cyl = new THREE.Mesh(cylGeo, getWireMaterial(group));
+            cyl.position.copy(mid);
+            const axis = new THREE.Vector3(0, 1, 0);
+            const quat = new THREE.Quaternion().setFromUnitVectors(axis, dirN);
+            cyl.setRotationFromQuaternion(quat);
+            cyl.castShadow = true;
+            wireGroup.add(cyl);
+
+            // 起点箭头(指向p1球)
+            const coneMatStart = getWireMaterial(group).clone();
+            coneMatStart.emissiveIntensity = 0.8;
+            const coneStart = new THREE.Mesh(coneGeo, coneMatStart);
+            const offset = sphereRadius + 0.14;
+            coneStart.position.copy(p1).addScaledVector(dirN, offset);
+            const quatToP1 = new THREE.Quaternion().setFromUnitVectors(axis, dirN.clone().negate());
+            coneStart.setRotationFromQuaternion(quatToP1);
+            coneStart.castShadow = true;
+            wireGroup.add(coneStart);
+
+            // 终点箭头(指向p2球)
+            const coneMatEnd = getWireMaterial(group).clone();
+            coneMatEnd.emissiveIntensity = 0.8;
+            const coneEnd = new THREE.Mesh(coneGeo, coneMatEnd);
+            coneEnd.position.copy(p2).addScaledVector(dirN, -offset);
+            const quatToP2 = new THREE.Quaternion().setFromUnitVectors(axis, dirN);
+            coneEnd.setRotationFromQuaternion(quatToP2);
+            coneEnd.castShadow = true;
+            wireGroup.add(coneEnd);
+
+            return wireGroup;
+        }
+
+        // 判断两个球是否沿轴对齐(仅一个坐标不同，可为1或2；不可走对角线)
+        function isAxisAdjacent(a, b) {
+            const dx = Math.abs(a.dx - b.dx);
+            const dy = Math.abs(a.dy - b.dy);
+            const dz = Math.abs(a.dz - b.dz);
+            const nonZero = (dx > 0 ? 1 : 0) + (dy > 0 ? 1 : 0) + (dz > 0 ? 1 : 0);
+            // 恰好一个维度不同 → 沿X/Y/Z轴方向，不走对角线
+            return nonZero === 1;
+        }
+
+        // 为每组创建连线 — 仅沿晶胞棱边方向，不走对角线
+        function buildGroupWires(group) {
+            const balls = ballsByGroup[group];
+            if (balls.length <= 1) return;
+
+            const n = balls.length;
+            const ufParent = Array.from({ length: n }, (_, i) => i);
+            const ufRank = new Array(n).fill(0);
+            function find(x) { while (ufParent[x] !== x) { ufParent[x] = ufParent[ufParent[x]]; x = ufParent[x]; } return x; }
+            function union(a, b) {
+                const ra = find(a), rb = find(b);
+                if (ra === rb) return false;
+                if (ufRank[ra] < ufRank[rb]) ufParent[ra] = rb;
+                else if (ufRank[ra] > ufRank[rb]) ufParent[rb] = ra;
+                else { ufParent[rb] = ra; ufRank[ra]++; }
+                return true;
+            }
+
+            // 收集所有轴相邻边
+            const candidates = [];
+            for (let i = 0; i < n; i++) {
+                for (let j = i + 1; j < n; j++) {
+                    if (isAxisAdjacent(balls[i].userData, balls[j].userData)) {
+                        const dist = balls[i].userData.worldPos.distanceTo(balls[j].userData.worldPos);
+                        candidates.push({ i, j, dist });
+                    }
+                }
+            }
+
+            // Kruskal: 按距离升序，用并查集选取不形成环的边
+            candidates.sort((a, b) => a.dist - b.dist);
+            const edges = [];
+            for (const { i, j } of candidates) {
+                if (union(i, j)) {
+                    edges.push([i, j]);
+                    if (edges.length >= n - 1) break;
+                }
+            }
+
+            edges.forEach(([i, j]) => {
+                const wire = createWireBetween(
+                    balls[i].userData.worldPos,
+                    balls[j].userData.worldPos,
+                    group
+                );
+                wire.userData = { group };
+                wiresGroup.add(wire);
+            });
+        }
+
+        for (let g = 1; g <= 6; g++) {
+            buildGroupWires(g);
+        }
+        scene.add(wiresGroup);
+
+        // ==================== 晶胞框架 ====================
+        const cageGroup = new THREE.Group();
+        function addCageEdge(x1, y1, z1, x2, y2, z2) {
+            const p1 = new THREE.Vector3(x1, y1, z1);
+            const p2 = new THREE.Vector3(x2, y2, z2);
+            const dir = new THREE.Vector3().subVectors(p2, p1);
+            const len = dir.length();
+            const mid = new THREE.Vector3().addVectors(p1, p2).multiplyScalar(0.5);
+            const cylGeo = new THREE.CylinderGeometry(0.03, 0.03, len, 8);
+            const cylMat = new THREE.MeshStandardMaterial({
+                color: 0x444466,
+                roughness: 0.5,
+                metalness: 0.3,
+                transparent: true,
+                opacity: 0.6,
+            });
+            const cyl = new THREE.Mesh(cylGeo, cylMat);
+            cyl.position.copy(mid);
+            const axis = new THREE.Vector3(0, 1, 0);
+            const quat = new THREE.Quaternion().setFromUnitVectors(axis, dir.normalize());
+            cyl.setRotationFromQuaternion(quat);
+            cageGroup.add(cyl);
+        }
+
+        const half = 2; // 晶胞半边长
+        // 12条边
+        const cageEdges = [
+            [-half,-half,-half, half,-half,-half], [-half,-half, half, half,-half, half],
+            [-half, half,-half, half, half,-half], [-half, half, half, half, half, half],
+            [-half,-half,-half,-half, half,-half], [-half,-half, half,-half, half, half],
+            [ half,-half,-half, half, half,-half], [ half,-half, half, half, half, half],
+            [-half,-half,-half,-half,-half, half], [-half, half,-half,-half, half, half],
+            [ half,-half,-half, half,-half, half], [ half, half,-half, half, half, half],
+        ];
+        cageEdges.forEach(([x1,y1,z1,x2,y2,z2]) => addCageEdge(x1,y1,z1,x2,y2,z2));
+
+        // 角点小球
+        const cornerGeo = new THREE.SphereGeometry(0.08, 8, 8);
+        const cornerMat = new THREE.MeshStandardMaterial({ color: 0x666688, roughness: 0.3, emissive: 0x111122, emissiveIntensity: 0.5 });
+        for (let x = -1; x <= 1; x += 2) {
+            for (let y = -1; y <= 1; y += 2) {
+                for (let z = -1; z <= 1; z += 2) {
+                    const corner = new THREE.Mesh(cornerGeo, cornerMat);
+                    corner.position.set(x * half, y * half, z * half);
+                    cageGroup.add(corner);
+                }
+            }
+        }
+        scene.add(cageGroup);
+
+        // ==================== 底部参考网格 ====================
+        const gridHelper = new THREE.PolarGridHelper(8, 32, 24, 64, 0x333355, 0x222244);
+        gridHelper.position.y = -4.5;
+        scene.add(gridHelper);
+
+        // ==================== 交互状态 ====================
+        let showWires = true;
+        let showCage = true;
+        let showLabels = true;
+        let autoRotate = false;
+
+        // ==================== 按钮事件 ====================
+        document.getElementById('btn-wires').addEventListener('click', function() {
+            showWires = !showWires;
+            wiresGroup.visible = showWires;
+            this.classList.toggle('active', showWires);
+        });
+
+        document.getElementById('btn-cage').addEventListener('click', function() {
+            showCage = !showCage;
+            cageGroup.visible = showCage;
+            this.classList.toggle('active', showCage);
+        });
+
+        document.getElementById('btn-labels').addEventListener('click', function() {
+            showLabels = !showLabels;
+            labelsGroup.visible = showLabels;
+            this.classList.toggle('active', showLabels);
+        });
+
+        document.getElementById('btn-rotate').addEventListener('click', function() {
+            autoRotate = !autoRotate;
+            controls.autoRotate = autoRotate;
+            controls.autoRotateSpeed = 1.5;
+            this.classList.toggle('active', autoRotate);
+        });
+
+        document.getElementById('btn-reset').addEventListener('click', () => {
+            camera.position.set(6, 4.5, 8);
+            controls.target.set(0, 0, 0);
+            controls.update();
+        });
+
+        // ==================== 分组高亮悬停 ====================
+        const raycaster = new THREE.Raycaster();
+        raycaster.params.Points.threshold = 0.5;
+        const mouse = new THREE.Vector2();
+        let hoveredGroup = null;
+
+        function resetAllEmissive() {
+            allBallMeshes.forEach(m => {
+                const gc = groupColors[m.userData.group];
+                m.material.emissive = new THREE.Color(gc.emissive);
+                m.material.emissiveIntensity = 0;
+            });
+            // Reset wire highlights (wire is now a Group, traverse children)
+            wiresGroup.children.forEach(w => {
+                w.children.forEach(c => { if (c.material) c.material.emissiveIntensity = c.material.emissiveIntensity > 0.5 ? 0.8 : 0.4; });
+            });
+        }
+
+        function highlightGroup(group) {
+            allBallMeshes.forEach(m => {
+                if (m.userData.group === group) {
+                    m.material.emissive = new THREE.Color(groupColors[group].hex);
+                    m.material.emissiveIntensity = 0.6;
+                } else {
+                    const gc = groupColors[m.userData.group];
+                    m.material.emissive = new THREE.Color(gc.emissive);
+                    m.material.emissiveIntensity = 0;
+                }
+            });
+            wiresGroup.children.forEach(w => {
+                const targetIntensity = (w.userData && w.userData.group === group) ? 1.4 : 0.12;
+                w.children.forEach(c => { if (c.material) c.material.emissiveIntensity = targetIntensity; });
+            });
+        }
+
+        window.addEventListener('mousemove', (event) => {
+            mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
+
+            raycaster.setFromCamera(mouse, camera);
+            const intersects = raycaster.intersectObjects(allBallMeshes, false);
+
+            if (intersects.length > 0) {
+                const obj = intersects[0].object;
+                if (obj.userData.group && obj.userData.group !== hoveredGroup) {
+                    hoveredGroup = obj.userData.group;
+                    highlightGroup(hoveredGroup);
+                    document.body.style.cursor = 'pointer';
+                }
+            } else {
+                if (hoveredGroup !== null) {
+                    hoveredGroup = null;
+                    resetAllEmissive();
+                    document.body.style.cursor = 'default';
+                }
+            }
+        });
+
+        // ==================== 响应式 ====================
+        window.addEventListener('resize', () => {
+            camera.aspect = container.clientWidth / container.clientHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(container.clientWidth, container.clientHeight);
+        });
+
+        // ==================== 动画循环 ====================
+        function animate() {
+            requestAnimationFrame(animate);
+            controls.update();
+
+            // VIP球光环旋转动画
+            const time = Date.now() * 0.001;
+            ballsGroup.children.forEach(child => {
+                if (child.userData && child.userData.isRing) {
+                    child.rotation.x += 0.01;
+                    child.rotation.y += 0.015;
+                    // 脉冲效果
+                    const pulse = 1 + Math.sin(time * 2 + child.userData.parentGroup) * 0.08;
+                    child.scale.setScalar(pulse);
+                }
+            });
+
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        console.log('✅ NaCl晶胞三维接线模型已就绪');
+        console.log('   🟢 绿球组 G4(8)+G5(4)+G6(1) = 13个 Cl⁻');
+        console.log('   ⚫ 灰球组 G1(8)+G2(5)+G3(1) = 14个 Na⁺');
+        console.log('   🖱️ 悬停球体可高亮同组连线');
+    </script>
+</body>
+</html>
