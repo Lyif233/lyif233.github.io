@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>XRD 衍射数据分析与晶胞推算工具</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mathjs/11.8.0/math.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <style>
+        :root { --border-color: #ccc; --bg-color: #f8f9fa; }
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 0; padding: 0; display: flex; height: 100vh; color: #333; }
+        #left-panel { width: 350px; padding: 20px; background: var(--bg-color); border-right: 1px solid var(--border-color); overflow-y: auto; box-sizing: border-box; }
+        #right-panel { flex: 1; padding: 20px; display: flex; flex-direction: column; overflow-y: auto; box-sizing: border-box; }
+        h2, h3 { margin-top: 0; font-size: 1.2rem; }
+        .control-group { margin-bottom: 15px; background: #fff; padding: 15px; border-radius: 6px; border: 1px solid var(--border-color); }
+        .control-group label { display: block; margin-bottom: 5px; font-weight: bold; font-size: 0.9rem; }
+        input[type="text"], input[type="number"], textarea { width: 100%; padding: 8px; box-sizing: border-box; border: 1px solid #aaa; border-radius: 4px; margin-bottom: 10px; }
+        button { background-color: #0056b3; color: white; border: none; padding: 10px 15px; cursor: pointer; border-radius: 4px; width: 100%; margin-bottom: 5px; font-size: 0.9rem; }
+        button:hover { background-color: #004494; }
+        button.secondary { background-color: #6c757d; }
+        #chart-container { width: 100%; height: 350px; margin-bottom: 20px; border: 1px solid var(--border-color); border-radius: 6px; background: #fff; padding: 10px; box-sizing: border-box; flex-shrink: 0; }
+        table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 0.9rem; }
+        th, td { border: 1px solid var(--border-color); padding: 8px; text-align: center; }
+        th { background-color: var(--bg-color); }
+        #results-container { background: #fff; padding: 15px; border-radius: 6px; border: 1px solid var(--border-color); flex: 1; display: flex; flex-direction: column; }
+        #model-container { width: 100%; height: 350px; margin-top: 15px; border: 1px solid var(--border-color); border-radius: 4px; background: #eee; position: relative; }
+        #model-container p { position: absolute; top: 10px; left: 10px; margin: 0; color: #555; font-size: 0.9rem; z-index: 10; pointer-events: none; background: rgba(255,255,255,0.7); padding: 4px; border-radius: 3px;}
+        #model-container:fullscreen { background: #222; height: 100vh; width: 100vw; border: none; }
+        #fullscreen-btn { position: absolute; top: 10px; right: 10px; z-index: 10; width: auto; padding: 6px 12px; font-size: 0.8rem; cursor: pointer; background: rgba(0,86,179,0.85); color: #fff; border: none; border-radius: 4px; }
+        #fullscreen-btn:hover { background: rgba(0,68,148,0.95); }
+    </style>
+</head>
+<body>
+
+    <div id="left-panel">
+        <h2>XRD 数据控制台</h2>
+        <div class="control-group">
+            <label>1. 数据输入 (2θ 与 强度)</label>
+            <input type="file" id="file-input" accept=".txt,.csv">
+            <textarea id="data-input" rows="5" placeholder="在此粘贴数据..."></textarea>
+            <button class="secondary" onclick="loadSampleData()">加载示例数据 (NaCl 真实数据)</button>
+            <button onclick="parseRawData()">解析数据</button>
+        </div>
+        <div class="control-group">
+            <label>2. 物理参数</label>
+            <label style="font-weight: normal;">X射线波长 λ (Å):</label>
+            <input type="number" id="wavelength" value="1.5406" step="0.0001">
+        </div>
+        <div class="control-group">
+            <label>3. 寻峰参数</label>
+            <label style="font-weight: normal;">灵敏度 (阈值比例 %):</label>
+            <input type="number" id="peak-threshold" value="5" step="1" min="1" max="100">
+            <button onclick="executePeakFinding()">自动寻峰</button>
+        </div>
+        <div class="control-group">
+            <label>4. 结构分析</label>
+            <button onclick="executeIndexing()">尝试指标化与晶胞计算</button>
+        </div>
+    </div>
+
+    <div id="right-panel">
+        <div id="chart-container">
+            <canvas id="xrdChart"></canvas>
+        </div>
+        <div id="results-container">
+            <h3>分析结果</h3>
+            <div id="lattice-results" style="color: #0056b3; font-weight: bold;"></div>
+            
+            <div id="model-container" style="display: none;">
+                <p id="model-label">三维晶胞可视化</p>
+                <button id="fullscreen-btn" onclick="toggleFullscreen()">全屏</button>
+            </div>
+
+            <div style="overflow-y: auto; margin-top: 15px;">
+                <table id="peak-table">
+                    <thead>
+                        <tr>
+                            <th>序号</th>
+                            <th>2θ_obs (°)</th>
+                            <th>d-spacing (Å)</th>
+                            <th>强度</th>
+                            <th>推测晶面 (hkl)</th>
+                        </tr>
+                    </thead>
+                    <tbody></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+<script>
+    let xrdData = [];
+    let foundPeaks = [];
+    let chartInstance = null;
+    let threeRenderer = null;
+    let threeCamera = null;
+
+    function initChart() {
+        const ctx = document.getElementById('xrdChart').getContext('2d');
+        chartInstance = new Chart(ctx, {
+            type: 'scatter',
+            data: { datasets: [{ label: '衍射图谱', data: [], showLine: true, borderColor: '#333', borderWidth: 1.5, pointRadius: 0, tension: 0.1 }] },
+            options: { responsive: true, maintainAspectRatio: false, scales: { x: { type: 'linear', position: 'bottom', title: { display: true, text: '2θ (°)' } }, y: { title: { display: true, text: 'Intensity (a.u.)' } } } }
+        });
+    }
+
+    function loadSampleData() {
+        const text = `25.00  10\n27.16  15\n27.36  150\n27.56  15\n31.50  20\n31.70  1000\n31.90  20\n45.24  15\n45.44  550\n45.64  15\n53.64  10\n53.84  80\n54.04  10\n56.26  15\n56.46  180\n56.66  15\n66.02  15\n66.22  120\n66.42  15\n72.84  10\n73.04  60\n73.24  10\n75.06  20\n75.26  200\n75.46  20\n83.80  15\n84.00  150\n84.20  15\n86.00  10`;
+        document.getElementById('data-input').value = text;
+        parseRawData();
+    }
+
+    function parseRawData() {
+        const text = document.getElementById('data-input').value;
+        const lines = text.trim().split('\n');
+        xrdData = [];
+        for (let line of lines) {
+            const parts = line.trim().split(/[\s,]+/);
+            if (parts.length >= 2) {
+                const x = parseFloat(parts[0]);
+                const y = parseFloat(parts[1]);
+                if (!isNaN(x) && !isNaN(y)) xrdData.push({ x: x, y: y });
+            }
+        }
+        if (xrdData.length > 0) {
+            chartInstance.data.datasets[0].data = xrdData;
+            chartInstance.data.datasets.splice(1);
+            chartInstance.update();
+            document.getElementById('lattice-results').innerHTML = "数据已加载，请执行自动寻峰。";
+            document.getElementById('model-container').style.display = 'none';
+        }
+    }
+
+    function executePeakFinding() {
+        if (xrdData.length === 0) return;
+        const thresholdPercent = parseFloat(document.getElementById('peak-threshold').value);
+        let maxIntensity = Math.max(...xrdData.map(d => d.y));
+        const absThreshold = maxIntensity * (thresholdPercent / 100);
+        foundPeaks = [];
+        const windowSize = 5;
+
+        for (let i = windowSize; i < xrdData.length - windowSize; i++) {
+            let isPeak = true;
+            const currentY = xrdData[i].y;
+            if (currentY < absThreshold) continue;
+            for (let j = 1; j <= windowSize; j++) {
+                if (currentY <= xrdData[i - j].y || currentY <= xrdData[i + j].y) {
+                    isPeak = false; break;
+                }
+            }
+            if (isPeak) {
+                foundPeaks.push({ theta2: xrdData[i].x, intensity: currentY, hkl: '-' });
+                i += windowSize; 
+            }
+        }
+        renderPeaks();
+    }
+
+    function renderPeaks() {
+        const tbody = document.querySelector('#peak-table tbody');
+        tbody.innerHTML = '';
+        const lambda = parseFloat(document.getElementById('wavelength').value);
+        let peakPoints = [];
+
+        foundPeaks.forEach((peak, index) => {
+            const thetaRad = (peak.theta2 / 2) * (Math.PI / 180);
+            const d = lambda / (2 * Math.sin(thetaRad));
+            peak.d = d;
+            tbody.insertAdjacentHTML('beforeend', `<tr><td>${index + 1}</td><td>${peak.theta2.toFixed(3)}</td><td>${d.toFixed(4)}</td><td>${peak.intensity.toFixed(1)}</td><td id="hkl-${index}">-</td></tr>`);
+            peakPoints.push({ x: peak.theta2, y: peak.intensity });
+        });
+
+        if (chartInstance.data.datasets.length > 1) chartInstance.data.datasets.pop();
+        chartInstance.data.datasets.push({ label: '识别峰', data: peakPoints, backgroundColor: 'red', pointRadius: 5, type: 'scatter' });
+        chartInstance.update();
+    }
+
+    function getHKLFromM(m) {
+        for(let h = Math.floor(Math.sqrt(m)); h >= 0; h--) {
+            for(let k = h; k >= 0; k--) {
+                for(let l = k; l >= 0; l--) {
+                    if (h*h + k*k + l*l === m) return `${h} ${k} ${l}`;
+                }
+            }
+        }
+        return "?";
+    }
+
+    function executeIndexing() {
+        if (foundPeaks.length < 2) return;
+        const sin2Thetas = foundPeaks.map(p => Math.pow(Math.sin((p.theta2 / 2) * (Math.PI / 180)), 2));
+        const base = sin2Thetas[0];
+        
+        let bestBravais = "";
+        let possibleA = [];
+        let matchedIndices = [];
+
+        // 引入消光规律验证，候选首峰对应的 M 值。FCC 的 M 为 3, 4, 8, 11, 12...
+        const fccAllowedM = [3, 4, 8, 11, 12, 16, 19, 20, 24, 27, 32, 35, 36, 40, 43, 44, 48];
+        const candidates = [
+            { type: "面心立方 (FCC)", m1: 3, validate: m => fccAllowedM.includes(m) }, // 首峰为 (111)
+            { type: "面心立方 (FCC)", m1: 4, validate: m => fccAllowedM.includes(m) }, // 若缺失 (111)，首峰为 (200)
+            { type: "体心立方 (BCC)", m1: 2, validate: m => m % 2 === 0 },
+            { type: "简单立方 (SC)", m1: 1, validate: m => ![7, 15, 23, 28, 31, 39, 47].includes(m) }
+        ];
+
+        for (let candidate of candidates) {
+            let isValid = true;
+            let tempA = [];
+            let tempHKL = [];
+
+            for (let i = 0; i < sin2Thetas.length; i++) {
+                let ratio = (sin2Thetas[i] / base) * candidate.m1;
+                let m = Math.round(ratio);
+
+                // 容差判断与消光验证
+                if (Math.abs(ratio - m) > 0.15 || !candidate.validate(m)) {
+                    isValid = false; break;
+                }
+                
+                tempA.push(foundPeaks[i].d * Math.sqrt(m));
+                tempHKL.push(getHKLFromM(m));
+            }
+
+            if (isValid) {
+                bestBravais = candidate.type;
+                possibleA = tempA;
+                matchedIndices = tempHKL;
+                break; // 优先采用对称性与消光匹配度最高的解
+            }
+        }
+
+        const resDiv = document.getElementById('lattice-results');
+        if (possibleA.length > 0) {
+            let avgA = possibleA.reduce((a,b)=>a+b, 0) / possibleA.length;
+            resDiv.innerHTML = `推测晶系: <span style="color:green;">${bestBravais}</span><br>精修晶胞参数 a: <b>${avgA.toFixed(4)} Å</b><br>晶胞体积 V: <b>${Math.pow(avgA, 3).toFixed(2)} Å³</b>`;
+            
+            matchedIndices.forEach((hkl, i) => {
+                foundPeaks[i].hkl = hkl;
+                const hklCell = document.getElementById(`hkl-${i}`);
+                if(hklCell) hklCell.innerText = hkl;
+            });
+
+            // 识别是否为 NaCl 特征
+            let isNaCl = bestBravais.includes("FCC") && Math.abs(avgA - 5.64) < 0.2;
+            render3DModel(avgA, isNaCl);
+        } else {
+            resDiv.innerHTML = `<span style="color:red;">未成功匹配标准晶系消光规律。</span>`;
+            document.getElementById('model-container').style.display = 'none';
+        }
+    }
+
+    function render3DModel(a, isNaCl = false) {
+        const container = document.getElementById('model-container');
+        container.style.display = 'block';
+        
+        const existingCanvas = container.querySelector('canvas');
+        if (existingCanvas) container.removeChild(existingCanvas);
+        if (threeRenderer) threeRenderer.dispose();
+
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0xf8f9fa);
+        const width = container.clientWidth;
+        const height = container.clientHeight;
+        const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 100);
+        threeCamera = camera;
+        camera.position.set(a * 2.2, a * 1.8, a * 2.2);
+
+        threeRenderer = new THREE.WebGLRenderer({ antialias: true });
+        threeRenderer.setSize(width, height);
+        container.appendChild(threeRenderer.domElement);
+
+        const controls = new THREE.OrbitControls(camera, threeRenderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.05;
+
+        scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.5);
+        dirLight.position.set(10, 20, 10);
+        scene.add(dirLight);
+
+        // 绘制晶格边框
+        const edgeGeo = new THREE.BoxGeometry(a, a, a);
+        const edges = new THREE.EdgesGeometry(edgeGeo);
+        const line = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: 0x333333 }));
+        scene.add(line);
+
+        if (isNaCl) {
+            document.getElementById('model-label').innerText = `三维晶胞可视化: NaCl 结构 (绿: Cl⁻, 蓝: Na⁺)`;
+            const rCl = a * 0.15;
+            const rNa = a * 0.10;
+            const matCl = new THREE.MeshStandardMaterial({ color: 0x28a745, roughness: 0.3 });
+            const matNa = new THREE.MeshStandardMaterial({ color: 0x2196F3, roughness: 0.3 });
+            const geoCl = new THREE.SphereGeometry(rCl, 32, 32);
+            const geoNa = new THREE.SphereGeometry(rNa, 32, 32);
+
+            const fractions = [0, 0.5, 1];
+            fractions.forEach(x => {
+                fractions.forEach(y => {
+                    fractions.forEach(z => {
+                        let posX = (x - 0.5) * a;
+                        let posY = (y - 0.5) * a;
+                        let posZ = (z - 0.5) * a;
+                        
+                        // 空间坐标特征判断 (0.5出现的次数)
+                        let halfCount = (x === 0.5 ? 1 : 0) + (y === 0.5 ? 1 : 0) + (z === 0.5 ? 1 : 0);
+                        
+                        // 体心与棱心为 Cl⁻ (大绿球), 顶点与面心为 Na⁺ (小蓝球)
+                        let isCl = (halfCount === 1 || halfCount === 3);
+                        let mesh = new THREE.Mesh(isCl ? geoCl : geoNa, isCl ? matCl : matNa);
+                        mesh.position.set(posX, posY, posZ);
+                        scene.add(mesh);
+                    });
+                });
+            });
+        } else {
+            document.getElementById('model-label').innerText = `三维晶胞可视化: 抽象晶胞节点`;
+            const sphereGeo = new THREE.SphereGeometry(a * 0.12, 32, 32);
+            const sphereMat = new THREE.MeshStandardMaterial({ color: 0x0056b3, roughness: 0.4 });
+            const fractions = [0, 1];
+            fractions.forEach(x => {
+                fractions.forEach(y => {
+                    fractions.forEach(z => {
+                        let mesh = new THREE.Mesh(sphereGeo, sphereMat);
+                        mesh.position.set((x - 0.5) * a, (y - 0.5) * a, (z - 0.5) * a);
+                        scene.add(mesh);
+                    });
+                });
+            });
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            controls.update();
+            threeRenderer.render(scene, camera);
+        }
+        animate();
+    }
+
+    window.onload = function() {
+        initChart();
+        document.getElementById('file-input').addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = function(event) {
+                document.getElementById('data-input').value = event.target.result;
+                parseRawData();
+            };
+            reader.readAsText(file);
+        });
+
+        document.addEventListener('fullscreenchange', function() {
+            const container = document.getElementById('model-container');
+            const btn = document.getElementById('fullscreen-btn');
+            if (document.fullscreenElement) {
+                btn.textContent = '退出全屏';
+            } else {
+                btn.textContent = '全屏';
+            }
+            if (threeRenderer) {
+                const w = container.clientWidth;
+                const h = container.clientHeight;
+                threeRenderer.setSize(w, h);
+                if (threeCamera) {
+                    threeCamera.aspect = w / h;
+                    threeCamera.updateProjectionMatrix();
+                }
+            }
+        });
+    };
+
+    function toggleFullscreen() {
+        const container = document.getElementById('model-container');
+        if (!document.fullscreenElement) {
+            container.requestFullscreen();
+        } else {
+            document.exitFullscreen();
+        }
+    }
+</script>
+
+</body>
+</html>
